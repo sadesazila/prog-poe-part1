@@ -1,6 +1,6 @@
 # Cybersecurity Awareness Chatbot - Part 3 (Final POE)
 
-**Author:** Sade Sazila
+**Author:** SadeSazila - Mzila
 **Module:** PROG6221 - Programming 2A
 **Institution:** The Independent Institute of Education (IIE)
 **Date:** June 2026
