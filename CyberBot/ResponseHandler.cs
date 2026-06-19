@@ -16,20 +16,16 @@ namespace CyberBot
 {
     public class ResponseHandler
     {
-        // Memory storage - stores user name, favourite topic and last topic discussed
         private string _userName = string.Empty;
         private string _favouriteTopic = string.Empty;
         private string _lastTopic = string.Empty;
 
-        // Random number generator for selecting varied responses
         private readonly Random _random = new Random();
 
-        // Managers for Part 3 features
-        private readonly TaskManager _taskManager;
+        public readonly TaskManager _taskManager;
         private readonly QuizManager _quizManager;
-        private readonly ActivityLog _activityLog;
+        public readonly ActivityLog _activityLog;
 
-        // Dictionary mapping keywords to a list of possible responses
         private readonly Dictionary<string, List<string>> _keywordResponses =
             new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
             {
@@ -97,9 +93,8 @@ namespace CyberBot
             new List<string> { "tell me more", "explain more", "give me another", "more tips", "another tip", "go on", "continue" };
 
         // NLP-style intent phrase lists - Part 3 Requirement: NLP simulation
-        // These allow flexible wording for the same underlying command
         private readonly List<string> _addTaskPhrases =
-            new List<string> { "add task", "add a task", "create task", "new task", "remind me to", "can you remind me to" };
+            new List<string> { "add task", "add a task", "create task", "new task" };
 
         private readonly List<string> _viewTaskPhrases =
             new List<string> { "view tasks", "show tasks", "my tasks", "list tasks", "see tasks" };
@@ -110,12 +105,15 @@ namespace CyberBot
         private readonly List<string> _activityLogPhrases =
             new List<string> { "show activity log", "what have you done", "activity log", "show log", "recent actions" };
 
-        // Tracks whether we are mid-task-creation waiting on a reminder reply
+        // Conversation state flags for multi-turn task creation
         private bool _awaitingReminder = false;
+        private bool _awaitingTaskDescription = false;
 
-        // --------------------------------------------------------
-        // Constructor: wires up the Part 3 managers
-        // --------------------------------------------------------
+        // Public read-only access so MainWindow can refresh Tasks/Log
+        // tabs directly without routing through the chat NLP pipeline
+        public TaskManager TaskManagerRef => _taskManager;
+        public ActivityLog ActivityLogRef => _activityLog;
+
         public ResponseHandler()
         {
             var db = new DatabaseHelper();
@@ -142,15 +140,22 @@ namespace CyberBot
 
             string lower = userInput.ToLower().Trim();
 
-            // Exit check
             if (lower == "exit" || lower == "quit" || lower == "bye" || lower == "goodbye")
                 return "GOODBYE_SIGNAL";
 
             // ---- Quiz routing: if a quiz is active, treat input as an answer ----
             if (_quizManager.IsQuizActive())
             {
-                string quizResult = _quizManager.SubmitAnswer(lower);
-                return quizResult;
+                return _quizManager.SubmitAnswer(lower);
+            }
+
+            // ---- Task description routing: bot asked "what should the task be", this input is the answer ----
+            if (_awaitingTaskDescription)
+            {
+                _awaitingTaskDescription = false;
+                _activityLog.AddEntry("Task added: " + lower);
+                _awaitingReminder = true;
+                return _taskManager.AddTask(lower);
             }
 
             // ---- Reminder routing: if we just added a task, this input is the reminder answer ----
@@ -180,10 +185,8 @@ namespace CyberBot
                 return "I am not sure which topic to continue. Could you mention a topic like password, phishing or privacy?";
             }
 
-            // Sentiment detection
             string sentimentPrefix = DetectSentiment(lower);
 
-            // Keyword recognition
             foreach (var keyword in _keywordResponses.Keys)
             {
                 if (lower.Contains(keyword))
@@ -193,19 +196,18 @@ namespace CyberBot
                     if (string.IsNullOrEmpty(_favouriteTopic))
                     {
                         _favouriteTopic = keyword;
-                        string memoryNote = "\n\nI will remember that you are interested in " + keyword + "!";
+                        string memoryNote = "\n\nNoted - I will keep this topic in mind as we chat!";
                         return sentimentPrefix + GetRandomResponse(keyword) + memoryNote;
                     }
 
                     string recall = (_favouriteTopic == keyword)
-                        ? "\n\nAs someone interested in " + _favouriteTopic + ", this tip is especially relevant for you, " + _userName + "!"
+                        ? "\n\nSince we have talked about " + _favouriteTopic + " before, here is another tip for you, " + _userName + "!"
                         : string.Empty;
 
                     return sentimentPrefix + GetRandomResponse(keyword) + recall;
                 }
             }
 
-            // Default response for unrecognised input
             return "I am not sure I understand. Can you try rephrasing? Try keywords like: password, phishing, privacy, scam, malware, browsing, add task, view tasks, start quiz, or show activity log.";
         }
 
@@ -213,11 +215,9 @@ namespace CyberBot
         // DetectIntentAndRespond: simulates NLP by checking for
         // flexible phrasings of the same command using
         // string.Contains() based pattern matching.
-        // Requirement: NLP simulation using basic string manipulation
         // --------------------------------------------------------
         private string DetectIntentAndRespond(string lower)
         {
-            // ---- Activity log intent ----
             foreach (var phrase in _activityLogPhrases)
             {
                 if (lower.Contains(phrase))
@@ -228,7 +228,6 @@ namespace CyberBot
                 }
             }
 
-            // ---- Quiz start intent ----
             foreach (var phrase in _quizPhrases)
             {
                 if (lower.Contains(phrase))
@@ -238,7 +237,6 @@ namespace CyberBot
                 }
             }
 
-            // ---- View tasks intent ----
             foreach (var phrase in _viewTaskPhrases)
             {
                 if (lower.Contains(phrase))
@@ -248,7 +246,6 @@ namespace CyberBot
                 }
             }
 
-            // ---- Complete task intent: "complete task 3" ----
             if (lower.Contains("complete task"))
             {
                 int id = ExtractTaskId(lower);
@@ -260,7 +257,6 @@ namespace CyberBot
                 return "Please tell me which task ID to complete, e.g. 'complete task 1'.";
             }
 
-            // ---- Delete task intent: "delete task 3" ----
             if (lower.Contains("delete task"))
             {
                 int id = ExtractTaskId(lower);
@@ -272,26 +268,30 @@ namespace CyberBot
                 return "Please tell me which task ID to delete, e.g. 'delete task 1'.";
             }
 
-            // ---- Add task intent: flexible phrasing ----
+            // ---- Add task intent: supports BOTH one-message and two-message flows ----
             foreach (var phrase in _addTaskPhrases)
             {
                 if (lower.Contains(phrase))
                 {
                     string taskDescription = lower.Replace(phrase, "").Trim();
+
+                    // If user only said "add task" with nothing else, ask for the
+                    // description and remember we are waiting for it next message
+                    if (string.IsNullOrWhiteSpace(taskDescription))
+                    {
+                        _awaitingTaskDescription = true;
+                        return "Sure! What should the task be? For example: review privacy settings.";
+                    }
+
                     _activityLog.AddEntry("Task added: " + taskDescription);
                     _awaitingReminder = true;
                     return _taskManager.AddTask(taskDescription);
                 }
             }
 
-            // No NLP intent matched - return null so normal flow continues
             return null;
         }
 
-        // --------------------------------------------------------
-        // ExtractTaskId: pulls the numeric task ID out of a command
-        // like "complete task 3" using simple string manipulation
-        // --------------------------------------------------------
         private int ExtractTaskId(string input)
         {
             string[] parts = input.Split(' ');

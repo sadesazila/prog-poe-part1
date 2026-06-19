@@ -20,7 +20,6 @@ using System.Windows.Media;
 
 namespace CyberBot
 {
-    // Delegate definition - used to process and display bot responses
     public delegate void BotResponseDelegate(string response);
 
     public partial class MainWindow : Window
@@ -29,7 +28,6 @@ namespace CyberBot
         private string _userName = string.Empty;
         private bool _nameEntered = false;
 
-        // Delegate instance used to handle bot responses in the Chat tab
         private BotResponseDelegate _botResponseHandler;
 
         public MainWindow()
@@ -46,9 +44,6 @@ namespace CyberBot
             DisplayBotMessage("Please tell me your name to get started.");
         }
 
-        // --------------------------------------------------------
-        // PlayVoiceGreeting: plays the WAV greeting on startup
-        // --------------------------------------------------------
         private void PlayVoiceGreeting()
         {
             try
@@ -124,7 +119,7 @@ namespace CyberBot
             _botResponseHandler.Invoke(response);
             UpdateMemoryStatus("Name: " + _userName + " | Last topic: " + input);
 
-            // Keep the Tasks and Activity Log tabs in sync if chat triggered them
+            // Refresh Tasks/Log tabs directly from data - never re-runs chat NLP
             RefreshTasksDisplay();
             RefreshActivityLogDisplay();
         }
@@ -235,8 +230,8 @@ namespace CyberBot
             if (string.IsNullOrWhiteSpace(input))
                 return;
 
-            // Route through the same NLP-aware ResponseHandler so
-            // "add task X" and reminder replies both work from this tab
+            // Still goes through ResponseHandler so NLP / multi-turn task
+            // creation works from this tab too
             string response = _responseHandler.GetResponse(input);
             TaskInputBox.Clear();
 
@@ -250,8 +245,11 @@ namespace CyberBot
 
         private void RefreshTasksDisplay()
         {
-            string tasksText = _responseHandler.GetResponse("view tasks");
-            TasksDisplayText.Text = tasksText;
+            // Calls TaskManager directly - bypasses chat NLP entirely so a
+            // refresh can NEVER be mistaken for a conversational message
+            // (this fixes a bug where refreshing mid-task-creation created
+            // a task literally called "View tasks")
+            TasksDisplayText.Text = _responseHandler.TaskManagerRef.ViewTasks();
         }
 
         // ════════════════════════════════════════════════════════
@@ -291,8 +289,8 @@ namespace CyberBot
 
         private void RefreshActivityLogDisplay()
         {
-            string logText = _responseHandler.GetResponse("show activity log");
-            ActivityLogText.Text = logText;
+            // Calls ActivityLog directly - bypasses chat NLP entirely
+            ActivityLogText.Text = _responseHandler.ActivityLogRef.GetRecentEntries();
         }
     }
 }
